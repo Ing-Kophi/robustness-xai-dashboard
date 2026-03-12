@@ -18,6 +18,8 @@ from sklearn.metrics import (
     precision_recall_curve,
     average_precision_score
 )
+import shap
+from scipy.stats import spearmanr
 
 # ============================================================
 # PAGE CONFIGURATION
