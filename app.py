@@ -4,6 +4,7 @@ import numpy as np
 import matplotlib.pyplot as plt
 import seaborn as sns
 
+from sklearn.preprocessing import StandardScaler
 from sklearn.model_selection import train_test_split
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.metrics import (
@@ -286,6 +287,31 @@ if run_button:
 
         X_iot = statistical_abstraction(X_iot_raw)
 
+        # Visualize distribution overalap
+        st.subheader("Abstracted Feature Distribution Comparison")
+
+        df_ai4i_abstract = X.copy()
+        df_ai4i_abstract["Dataset"] = "AI4I"
+
+        df_iot_abstract = X_iot.copy()
+        df_iot_abstract["Dataset"] = "IoT"
+
+        combined_df = pd.concat([df_ai4i_abstract, df_iot_abstract])
+
+        for feature in ["mean", "std", "min", "max", "skew", "kurtosis"]:
+            fig, ax = plt.subplots()
+            sns.kdeplot(
+                data=combined_df,
+                x=feature,
+                hue="Dataset",
+                fill=True,
+                common_norm=False,
+                alpha=0.4,
+                ax=ax
+            )
+            ax.set_title(f"Distribution Comparison: {feature}")
+            st.pyplot(fig)
+
         # Train on FULL AI4I (abstracted)
         st.subheader("Feature Distribution Comparison")
 
@@ -294,9 +320,18 @@ if run_button:
 
         st.write("IoT Abstracted Feature Means:")
         st.write(X_iot.mean())
-        
+
         cross_model = RandomForestClassifier(random_state=42)
-        cross_model.fit(X, y)
+        # Standardize based on AI4I training distribution
+        scaler = StandardScaler()
+        X_scaled = scaler.fit_transform(X)
+        X_iot_scaled = scaler.transform(X_iot)
+
+        cross_model = RandomForestClassifier(random_state=42)
+        cross_model.fit(X_scaled, y)
+
+        y_pred_cross = cross_model.predict(X_iot_scaled)
+        y_proba_cross = cross_model.predict_proba(X_iot_scaled)[:, 1]
 
         y_pred_cross = cross_model.predict(X_iot)
         y_proba_cross = cross_model.predict_proba(X_iot)[:, 1]
@@ -309,3 +344,20 @@ if run_button:
         degradation = metrics_base["Recall"] - cross_metrics["Recall"]
         st.markdown("### Recall Degradation (In → Cross)")
         st.write(round(degradation, 4))
+
+        # Train on IoT → Test on AI4I
+        scaler2 = StandardScaler()
+        X_iot_scaled2 = scaler2.fit_transform(X_iot)
+        X_ai4i_scaled2 = scaler2.transform(X)
+
+        reverse_model = RandomForestClassifier(random_state=42)
+        reverse_model.fit(X_iot_scaled2, y_iot)
+
+        y_pred_reverse = reverse_model.predict(X_ai4i_scaled2)
+        y_proba_reverse = reverse_model.predict_proba(X_ai4i_scaled2)[:, 1]
+
+        reverse_metrics = compute_metrics(y, y_pred_reverse, y_proba_reverse)
+
+        st.subheader("Reverse Cross Evaluation (Train: IoT → Test: AI4I)")
+        for k, v in reverse_metrics.items():
+            st.write(f"{k}:", round(v, 4))
