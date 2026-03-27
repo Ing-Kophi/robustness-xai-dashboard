@@ -19,7 +19,7 @@ from sklearn.metrics import (
     average_precision_score
 )
 import shap
-from scipy.stats import spearmanr
+from scipy.stats import spearmanr, wasserstein_distance, ks_2samp
 
 # ============================================================
 # PAGE CONFIGURATION
@@ -363,3 +363,170 @@ if run_button:
         st.subheader("Reverse Cross Evaluation (Train: IoT → Test: AI4I)")
         for k, v in reverse_metrics.items():
             st.write(f"{k}:", round(v, 4))
+
+        # ============================================================
+        # SHAP INTERPRETABILITY ANALYSIS
+        # ============================================================
+
+        st.subheader("Interpretability Stability Analysis (SHAP)")
+
+        # -------------------------
+        # Train AI4I Full Model
+        # -------------------------
+
+        model_ai4i_full = RandomForestClassifier(random_state=42)
+        model_ai4i_full.fit(X, y)
+
+        explainer_ai4i = shap.TreeExplainer(model_ai4i_full)
+        shap_values_ai4i = explainer_ai4i.shap_values(X)
+
+        # Handle different SHAP output formats
+        if isinstance(shap_values_ai4i, list):
+            shap_ai4i_class1 = shap_values_ai4i[1]
+        else:
+            shap_ai4i_class1 = shap_values_ai4i[:, :, 1]
+
+        importance_ai4i = np.abs(shap_ai4i_class1).mean(axis=0)
+
+        # -------------------------
+        # Train IoT Full Model
+        # -------------------------
+
+        df_iot = load_iot()
+
+        # Clean IoT
+        drop_iot_cols = ["timestamp", "machine_id"]
+        for col in drop_iot_cols:
+            if col in df_iot.columns:
+                df_iot.drop(columns=col, inplace=True)
+
+        X_iot_raw = df_iot.drop(columns=["label"])
+        y_iot = df_iot["label"]
+
+        X_iot = statistical_abstraction(X_iot_raw)
+
+        model_iot_full = RandomForestClassifier(random_state=42)
+        model_iot_full.fit(X_iot, y_iot)
+
+        explainer_iot = shap.TreeExplainer(model_iot_full)
+        shap_values_iot = explainer_iot.shap_values(X_iot)
+
+        if isinstance(shap_values_iot, list):
+            shap_iot_class1 = shap_values_iot[1]
+        else:
+            shap_iot_class1 = shap_values_iot[:, :, 1]
+
+        importance_iot = np.abs(shap_iot_class1).mean(axis=0)
+
+        # -------------------------
+        # Create Importance DataFrame
+        # -------------------------
+        
+        feature_names = X.columns
+
+        st.write("Feature count:", len(feature_names))
+        st.write("AI4I importance length:", len(importance_ai4i))
+        st.write("IoT importance length:", len(importance_iot))
+
+        df_importance = pd.DataFrame({
+            "Feature": feature_names,
+            "AI4I Importance": importance_ai4i,
+            "IoT Importance": importance_iot
+        })
+
+        df_importance["AI4I Rank"] = df_importance["AI4I Importance"].rank(ascending=False)
+        df_importance["IoT Rank"] = df_importance["IoT Importance"].rank(ascending=False)
+
+        st.dataframe(df_importance.sort_values("AI4I Rank"))
+
+        # -------------------------
+        # Spearman Rank Correlation
+        # -------------------------
+
+        corr, p_value = spearmanr(
+            df_importance["AI4I Rank"],
+            df_importance["IoT Rank"]
+        )
+
+        st.markdown("### Rank Correlation Between Domains")
+        st.write("Spearman Correlation:", round(corr, 4))
+        st.write("p-value:", round(p_value, 4))
+
+        # ============================================================
+        # DOMAIN DISTANCE QUANTIFICATION
+        # ============================================================
+
+        st.subheader("Domain Distance Quantification")
+
+        distance_results = []
+
+        for feature in X.columns:
+            w_dist = wasserstein_distance(X[feature], X_iot[feature])
+            ks_stat, ks_p = ks_2samp(X[feature], X_iot[feature])
+            
+            distance_results.append({
+                "Feature": feature,
+                "Wasserstein Distance": w_dist,
+                "KS Statistic": ks_stat,
+                "KS p-value": ks_p
+            })
+
+        df_distance = pd.DataFrame(distance_results)
+
+        st.dataframe(df_distance)
+
+        st.markdown("### Average Domain Distance")
+
+        st.write("Average Wasserstein Distance:",
+                round(df_distance["Wasserstein Distance"].mean(), 4))
+
+        st.write("Average KS Statistic:",
+                round(df_distance["KS Statistic"].mean(), 4))
+
+        
+        # ============================================================
+        # LINK DOMAIN SHIFT TO IMPORTANCE CHANGE
+        # ============================================================
+
+        st.subheader("Feature Shift vs Importance Change")
+
+        df_analysis = df_distance.copy()
+
+        # Add SHAP importance difference
+        df_analysis["Importance Difference"] = np.abs(
+            df_importance["AI4I Importance"] - df_importance["IoT Importance"]
+        )
+
+        st.dataframe(df_analysis)
+
+        # Correlation between shift and importance change
+        corr_shift, p_shift = spearmanr(
+            df_analysis["Wasserstein Distance"],
+            df_analysis["Importance Difference"]
+        )
+
+        st.markdown("### Correlation: Domain Shift vs Importance Change")
+        st.write("Spearman Correlation:", round(corr_shift, 4))
+        st.write("p-value:", round(p_shift, 4))
+
+
+        st.subheader("Feature-wise Domain Behavior")
+
+        for feature in X.columns:
+            st.markdown(f"### {feature}")
+            
+            st.write("AI4I mean:", round(X[feature].mean(), 4))
+            st.write("IoT mean:", round(X_iot[feature].mean(), 4))
+            
+            st.write("AI4I std:", round(X[feature].std(), 4))
+            st.write("IoT std:", round(X_iot[feature].std(), 4))
+
+
+            st.subheader("Cross-Domain Prediction Confidence")
+
+            fig_prob, ax_prob = plt.subplots()
+
+            sns.histplot(y_proba_cross, bins=30, kde=True, ax=ax_prob)
+
+            ax_prob.set_title("Prediction Probabilities (Cross-Domain)")
+            st.pyplot(fig_prob)
