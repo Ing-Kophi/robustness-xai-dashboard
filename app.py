@@ -3,6 +3,8 @@ import pandas as pd
 import numpy as np
 import matplotlib.pyplot as plt
 import seaborn as sns
+import numpy as np
+import os
 
 from sklearn.preprocessing import StandardScaler
 from sklearn.model_selection import train_test_split
@@ -20,6 +22,8 @@ from sklearn.metrics import (
 )
 import shap
 from scipy.stats import spearmanr, wasserstein_distance, ks_2samp
+
+os.makedirs("figures", exist_ok=True)
 
 # ============================================================
 # PAGE CONFIGURATION
@@ -112,6 +116,37 @@ def statistical_abstraction(X):
     features["skew"] = X.skew(axis=1)
     features["kurtosis"] = X.kurtosis(axis=1)
     return features
+
+
+# ===========================================================
+# CORRELATION ALIGNMENT (CORAL) FUNCTION
+# ===========================================================
+
+def coral(source, target):
+    """
+    Perform CORAL domain adaptation.
+    Aligns covariance of source to target.
+    """
+    # Convert to numpy
+    Xs = np.array(source)
+    Xt = np.array(target)
+
+    # Compute covariance
+    cov_s = np.cov(Xs, rowvar=False) + np.eye(Xs.shape[1])
+    cov_t = np.cov(Xt, rowvar=False) + np.eye(Xt.shape[1])
+
+    # Matrix square root
+    U_s, S_s, _ = np.linalg.svd(cov_s)
+    U_t, S_t, _ = np.linalg.svd(cov_t)
+
+    cov_s_inv_sqrt = U_s @ np.diag(1.0 / np.sqrt(S_s)) @ U_s.T
+    cov_t_sqrt = U_t @ np.diag(np.sqrt(S_t)) @ U_t.T
+
+    Xs_aligned = Xs @ cov_s_inv_sqrt @ cov_t_sqrt
+    # convert back to DataFrame with feature names
+    Xs_aligned = pd.DataFrame(Xs_aligned, columns=source.columns)
+
+    return Xs_aligned
 
 # ============================================================
 # MAIN EXPERIMENT LOGIC
@@ -231,6 +266,7 @@ if run_button:
     ax_roc.set_xlabel("False Positive Rate")
     ax_roc.set_ylabel("True Positive Rate")
     ax_roc.legend()
+    fig_roc.savefig("figures/roc_curve.png", dpi=300, bbox_inches="tight")
     st.pyplot(fig_roc)
 
     # --------------------------------------------------------
@@ -248,6 +284,7 @@ if run_button:
     ax_pr.set_xlabel("Recall")
     ax_pr.set_ylabel("Precision")
     ax_pr.legend()
+    fig_pr.savefig("figures/pr_curve.png", dpi=300, bbox_inches="tight")
     st.pyplot(fig_pr)
 
     # --------------------------------------------------------
@@ -312,6 +349,7 @@ if run_button:
                 ax=ax
             )
             ax.set_title(f"Distribution Comparison: {feature}")
+            fig.savefig(f"figures/dist_{feature}.png", dpi=300, bbox_inches="tight")
             st.pyplot(fig)
 
         # Train on FULL AI4I (abstracted)
@@ -334,9 +372,6 @@ if run_button:
 
         y_pred_cross = cross_model.predict(X_iot_scaled)
         y_proba_cross = cross_model.predict_proba(X_iot_scaled)[:, 1]
-
-        y_pred_cross = cross_model.predict(X_iot)
-        y_proba_cross = cross_model.predict_proba(X_iot)[:, 1]
 
         cross_metrics = compute_metrics(y_iot, y_pred_cross, y_proba_cross)
 
@@ -387,6 +422,10 @@ if run_button:
             shap_ai4i_class1 = shap_values_ai4i[:, :, 1]
 
         importance_ai4i = np.abs(shap_ai4i_class1).mean(axis=0)
+        
+        shap.summary_plot(shap_ai4i_class1, X, show=False)
+        plt.savefig("figures/shap_ai4i.png", dpi=300, bbox_inches="tight")
+        plt.clf()
 
         # -------------------------
         # Train IoT Full Model
@@ -417,6 +456,10 @@ if run_button:
             shap_iot_class1 = shap_values_iot[:, :, 1]
 
         importance_iot = np.abs(shap_iot_class1).mean(axis=0)
+
+        shap.summary_plot(shap_iot_class1, X_iot, show=False)
+        plt.savefig("figures/shap_iot.png", dpi=300, bbox_inches="tight")
+        plt.clf()
 
         # -------------------------
         # Create Importance DataFrame
@@ -522,11 +565,58 @@ if run_button:
             st.write("IoT std:", round(X_iot[feature].std(), 4))
 
 
-            st.subheader("Cross-Domain Prediction Confidence")
+        st.subheader("Cross-Domain Prediction Confidence")
 
-            fig_prob, ax_prob = plt.subplots()
+        fig_prob, ax_prob = plt.subplots()
 
-            sns.histplot(y_proba_cross, bins=30, kde=True, ax=ax_prob)
+        sns.histplot(y_proba_cross, bins=30, kde=True, ax=ax_prob)
 
-            ax_prob.set_title("Prediction Probabilities (Cross-Domain)")
-            st.pyplot(fig_prob)
+        ax_prob.set_title("Prediction Probabilities (Cross-Domain)")
+        st.pyplot(fig_prob)
+
+
+        # CORAL Experiment
+
+        st.subheader("Domain Adaptation: CORAL")
+
+        # Apply CORAL
+        X_coral = coral(X, X_iot)
+
+        # Train on adapted source
+        model_coral = RandomForestClassifier(random_state=42)
+        model_coral.fit(X_coral, y)
+
+        # Test on target (unchanged)
+        y_pred_coral = model_coral.predict(X_iot)
+        y_proba_coral = model_coral.predict_proba(X_iot)[:, 1]
+
+        coral_metrics = compute_metrics(y_iot, y_pred_coral, y_proba_coral)
+
+        for k, v in coral_metrics.items():
+            st.write(f"{k}:", round(v, 4))
+
+    
+        # Fine Tuning Section
+        st.subheader("Semi-Supervised: Fine-Tuning with Small Target Data")
+
+        # Split IoT into small labeled + test
+        X_iot_train_small, X_iot_test_small, y_iot_train_small, y_iot_test_small = train_test_split(
+            X_iot, y_iot, test_size=0.9, random_state=42, stratify=y_iot
+        )
+
+        # Combine source + small target
+        X_combined = pd.concat([X, X_iot_train_small], axis=0)
+        y_combined = np.concatenate([y, y_iot_train_small])
+
+        # Train model
+        model_finetune = RandomForestClassifier(random_state=42)
+        model_finetune.fit(X_combined, y_combined)
+
+        # Evaluate on remaining IoT
+        y_pred_ft = model_finetune.predict(X_iot_test_small)
+        y_proba_ft = model_finetune.predict_proba(X_iot_test_small)[:, 1]
+
+        ft_metrics = compute_metrics(y_iot_test_small, y_pred_ft, y_proba_ft)
+
+        for k, v in ft_metrics.items():
+            st.write(f"{k}:", round(v, 4))
